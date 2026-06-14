@@ -1039,7 +1039,12 @@ class XianyuRPAApp:
                                 if len(all_products) >= publish_count: break
                                 if url in seen_urls: continue
                                 seen_urls.add(url)
-                                
+
+                                # 查持久化记录，已发布过的跳过(避免重复上架)
+                                if self.product_service.is_already_published(url):
+                                    self.root.after(0, lambda u=url: self._log(f"  - 跳过: 已发布过 {u}", level="info"))
+                                    continue
+
                                 self.root.after(0, lambda u=url: self._log(f"📥 提取商品: {u}", level="info"))
                                 product_info = self.product_service.extract_product_info(url)
                                 
@@ -1083,6 +1088,12 @@ class XianyuRPAApp:
                                 if self.product_service.publish_product(product):
                                     success_count += 1
                                     self.stats['products_published'] += 1
+                                    # 记录已发布，防止下次重复上架
+                                    try:
+                                        self.product_service._save_published_record(
+                                            getattr(product, 'source_url', '') or '', product.title)
+                                    except Exception:
+                                        pass
                                     self.root.after(0, self._update_stats)
                                     self.root.after(0, lambda: self._log("✅ 发布成功", level="success"))
                                 else:
@@ -1287,12 +1298,15 @@ class XianyuRPAApp:
 
         if self.reply_service:
             provider = self.provider_var.get()
-            provider_config = self.config['ai_service']['providers'].get(provider, {})
-            self.reply_service.set_api_key(provider_config.get('api_key', ''))
-            self.reply_service.set_api_url(provider_config.get('api_url', ''))
-        
+            # switch_provider 会按 self.config 重载该 provider 的 api_url/api_key/model
+            self.reply_service.config = self.config
+            self.reply_service.switch_provider(provider)
+
         if self.notification_service:
-            self.notification_service.set_webhook_url(self.webhook_entry.get())
+            # NotificationService 无 setter，用更新后的 config 重新初始化
+            self.config.setdefault('feishu', {})['webhook_url'] = self.webhook_entry.get().strip()
+            from services.notification_service import NotificationService
+            self.notification_service = NotificationService(self.config)
 
     def run(self):
         """运行应用"""

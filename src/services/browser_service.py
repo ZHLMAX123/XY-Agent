@@ -156,6 +156,23 @@ class BrowserService:
             logger.warning("未找到浏览器可执行文件，无法自动启动")
             return
 
+        # 实际拉起浏览器进程(带远程调试端口 + 独立用户目录)
+        import subprocess
+        if self.instance_name != "default":
+            user_data_dir = f"{user_data_dir}_{self.instance_name}"
+        args = [
+            exe_path,
+            f'--remote-debugging-port={self.port}',
+            f'--user-data-dir={user_data_dir}',
+            '--no-first-run',
+            '--no-default-browser-check',
+        ]
+        try:
+            subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            logger.info(f"已拉起浏览器进程: {exe_path} (port={self.port})")
+        except Exception as e:
+            logger.error(f"启动浏览器进程失败: {e}")
+
     def _cleanup_debug_port(self, port: int):
         """清理调试端口占用的浏览器进程"""
         try:

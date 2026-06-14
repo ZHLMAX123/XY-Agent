@@ -182,6 +182,14 @@ class NotificationService:
             card_type="info"
         )
 
+    def send_shutdown_notice(self, reason: str = "normal") -> bool:
+        """发送停止通知"""
+        return self.send_card(
+            title="🛑 闲鱼RPA 已停止",
+            content=f"**原因**: {reason}\n**状态**: 已停止",
+            card_type="info"
+        )
+
     def send_new_message_notice(
         self,
         contact_name: str,

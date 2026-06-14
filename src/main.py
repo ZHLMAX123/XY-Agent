@@ -53,8 +53,8 @@ def main():
     config = load_config()
     logger.info("配置加载完成")
 
-    # 启动GUI应用
-    app = XianyuRPAApp(config)
+    # 启动GUI应用(传入 config_path，让 GUI 里改的配置能持久化到文件)
+    app = XianyuRPAApp(config, config_path=Path(__file__).parent / 'config.json')
     
     try:
         app.run()

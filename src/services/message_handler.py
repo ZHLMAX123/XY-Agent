@@ -112,16 +112,48 @@ class MessageReplyHandler:
             return None
 
     def _process_contact(self, contact: Dict):
-        """处理单个联系人的消息交互"""
+        """处理单个联系人的消息交互。
+
+        顺序(修复 P1)：先抓消息 → 捕获未读 → 转人工检查 → 再发快速回复 → 智能回复。
+        快速回复必须在"捕获未读之后"发，否则它会污染 DOM、令未读判断失效、智能回复被跳过；
+        转人工检查必须在"发任何自动回复之前"，否则命中关键词的买家也会被自动应答、绕过人工升级。
+        """
         contact_name = contact.get('name', '未知')
-        
+
         try:
             # 1. 点击进入聊天
             if not self.msg_service.click_contact(contact):
                 self._log_error(contact_name, "CLICK_FAILED", "无法进入聊天窗口")
                 return
 
-            # 2. 立即发送快速回复 (第一步)
+            # 2. 先抓历史消息(在发任何回复之前，避免快速回复污染未读判断)
+            all_messages = self.msg_service.get_all_chat_messages_dom(self.my_name)
+            if not all_messages:
+                logger.warning("未获取到历史消息，跳过")
+                return
+            history = [m for m in all_messages if m.get('type') in ('user', 'assistant')]
+
+            # 3. 捕获未回复的买家消息(此刻还没发快速回复，判断干净)
+            unread_msgs = self._get_unread_buyer_messages(history)
+            if not unread_msgs:
+                logger.info("当前没有未回复的买家消息，跳过")
+                return
+
+            # 4. 转人工检查(必须在自动回复之前)：命中关键词 → 告警人工、停止自动回复
+            transfer_keywords = self.config.get('reply', {}).get('transfer_keywords', [])
+            hit = next((kw for msg in unread_msgs for kw in transfer_keywords if kw in msg), None)
+            if hit:
+                logger.info(f"⚠️ 命中转人工关键词「{hit}」，转人工、停止自动回复: {contact_name}")
+                try:
+                    self.feishu.send_text(
+                        f"🔔 转人工提醒：买家「{contact_name}」消息命中关键词「{hit}」，"
+                        f"需人工处理。最新消息：{unread_msgs[-1][:50]}"
+                    )
+                except Exception as e:
+                    logger.warning(f"转人工告警发送失败: {e}")
+                return
+
+            # 5. 发送快速回复(第一步)
             quick_reply = self.config.get('reply', {}).get('quick_reply', '您好在的哦～')
             if quick_reply:
                 if not self.msg_service.send_message(quick_reply):
@@ -129,29 +161,7 @@ class MessageReplyHandler:
                     return
                 logger.info(f"⚡️ 已发送快速回复: {quick_reply}")
 
-            # 3. 获取历史消息 (DOM爬取)
-            all_messages = self.msg_service.get_all_chat_messages_dom(self.my_name)
-            if not all_messages:
-                logger.warning("未获取到历史消息，跳过智能回复")
-                return
-
-            # 过滤: 只保留 user/assistant 消息传给 AI, system 消息不传
-            history = [m for m in all_messages if m.get('type') in ('user', 'assistant')]
-
-            # 4. 检查最后一条消息是否是买家发的
-            # 注意: 如果刚才发送了快速回复成功，最后一条应该是我的 assistant 消息
-            # 我们需要找到 "我" 最后一次回复 *之前* 的那些未回复的买家消息
-            # 如果快速回复还没刷新出来但已经发送... 这里可能有竞态
-            # 假设 DOM 还没更新快速回复，或者更新了
-            
-            # 使用方案 v6 的逻辑：找到我最后一条消息，取它之后的所有买家消息
-            unread_msgs = self._get_unread_buyer_messages(history)
-            
-            if not unread_msgs:
-                logger.info("当前没有未回复的买家消息 (可能已被快速回复覆盖或无新问题)")
-                return
-
-            # 5. 多消息逐条处理 (第二步：智能回复)
+            # 6. 智能回复(第二步)：对前面捕获的 unread 逐条 RAG→AI
             self._handle_smart_replies(unread_msgs, history, contact_name)
 
         except Exception as e:
