@@ -1,0 +1,8 @@
+{
+  "login": {
+    "username": "YOUR_XIANYU_PHONE_OR_ACCOUNT"
+  },
+  "feishu": {
+    "webhook_url": "YOUR_FEISHU_WEBHOOK_URL"
+  }
+}

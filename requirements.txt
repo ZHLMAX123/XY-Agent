@@ -1,0 +1,33 @@
+# 闲鱼RPA 依赖包
+
+# 浏览器自动化
+drissionpage>=4.0.0
+
+# 定时任务
+apscheduler>=3.10.0
+
+# GUI界面
+customtkinter>=5.2.0
+
+# HTTP请求
+requests>=2.31.0
+
+# 图片处理
+Pillow>=10.0.0
+pillow-avif-plugin>=1.4.0
+
+# 数据验证
+pydantic>=2.0.0
+
+# HTML解析
+lxml>=4.9.0
+cssselect>=1.2.0
+
+# 向量数据库
+chromadb>=0.4.0
+
+# BGE 中文 Embedding 模型
+sentence-transformers>=2.2.0
+torch>=2.0.0
+safetensors>=0.4.0
+huggingface-hub>=0.20.0

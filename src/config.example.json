@@ -1,0 +1,83 @@
+{
+  "browser": {
+    "type": "chrome",
+    "headless": false,
+    "user_data_dir": "./browser_data"
+  },
+  "login": {
+    "username": "YOUR_XIANYU_PHONE_OR_ACCOUNT",
+    "password": "YOUR_PASSWORD",
+    "manual": true,
+    "manual_timeout": 180
+  },
+  "polling": {
+    "message_interval": 12,
+    "login_check_interval": 300
+  },
+  "product": {
+    "default_category": "其他技能服务",
+    "default_pricing": "元/次",
+    "default_shipping": "无需邮寄",
+    "auto_publish": false
+  },
+  "ai_service": {
+    "provider": "doubao",
+    "providers": {
+      "doubao": {
+        "api_url": "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+        "api_key": "YOUR_DOUBAO_API_KEY",
+        "model": "doubao-seed-2-0-mini-260215",
+        "lite_model": "doubao-seed-2-0-mini-260215"
+      },
+      "deepseek": {
+        "api_url": "https://api.deepseek.com/chat/completions",
+        "api_key": "YOUR_DEEPSEEK_API_KEY",
+        "model": "deepseek-reasoner"
+      },
+      "volcengine_vision": {
+        "endpoint": "https://visual.volcengineapi.com",
+        "access_key": "YOUR_AK_HERE",
+        "secret_key": "YOUR_SK_HERE",
+        "service_id": "cv"
+      }
+    }
+  },
+  "rag": {
+    "top_k": 15,
+    "match_threshold": 0.88,
+    "timeout_seconds": 60
+  },
+  "feishu": {
+    "webhook_url": "YOUR_FEISHU_WEBHOOK_URL"
+  },
+  "n8n": {
+    "enabled": false,
+    "get_code_url": "YOUR_N8N_WEBHOOK_URL",
+    "poll_interval": 3
+  },
+  "reply": {
+    "my_name": "YOUR_ACCOUNT_NICKNAME",
+    "auto_reply_enabled": true,
+    "quick_reply": "您好，在的～",
+    "transfer_keywords": ["投诉", "退款", "人工", "客服"],
+    "random_delay_min": 2,
+    "random_delay_max": 6,
+    "sales_prompt_path": "sales_prompt.md",
+    "system_prompt": "你是一个专业电商店铺的智能客服助手。回复原则：1. 简洁、友好、专业；2. 直接回答问题，不过度寒暄；3. 对买家需求积极响应并引导提供细节；4. 需求明确时主动询问关键信息。"
+  },
+  "image_generation": {
+    "provider": "",
+    "api_key": "",
+    "model": "doubao-seedream-5-0-260128",
+    "_comment": "provider: 'gemini' 或 'doubao'; api_key 填入你的密钥"
+  },
+  "xianyu": {
+    "message_page_url": "https://www.goofish.com/im",
+    "publish_page_url": "https://www.goofish.com/publish"
+  },
+  "tab_management": {
+    "max_tabs": 4,
+    "fixed_tabs": ["message_tab_id"],
+    "dynamic_tab_pool_size": 0
+  }
+}

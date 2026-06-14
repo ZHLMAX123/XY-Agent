@@ -1,0 +1,54 @@
+# ===== 敏感配置(绝不提交) =====
+config.json
+**/config.json
+*.env
+.env
+
+# ===== 私有数据 / 业务 IP =====
+*.csv
+!*.example.csv
+src/data/
+data/
+**/chroma_db/
+*.db
+*.sqlite3
+sales_script.txt
+sales_prompt.md
+*.pdf
+# 个人销售 prompt / 话术(业务 IP，不公开)
+docs/
+# 含服务器 IP 的同步脚本(已不在主流程使用)
+src/services/sync_service.py
+
+# ===== 登录态 / cookie / 浏览器 =====
+cookies*.json
+**/cookies*.json
+browser_data*/
+chrome_user_data/
+user_data/
+
+# ===== 运行期产物 =====
+*.log
+logs/
+log/
+temp_images/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# ===== 虚拟环境 / 模型缓存 =====
+.venv*/
+venv/
+env/
+ENV/
+.huggingface/
+*.safetensors
+*.bin
+
+# ===== 系统 / IDE =====
+.DS_Store
+.AppleDouble
+.vscode/
+.idea/
+.claude/

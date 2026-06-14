@@ -1,0 +1,578 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""验证码登录服务 - 飞书机器人接收验证码"""
+
+import re
+import time
+import logging
+import threading
+import random
+import requests
+from typing import Optional, Dict, Callable
+from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class CaptchaRequest:
+    phone: str
+    request_time: float
+    timeout: float = 300.0
+    callback: Optional[Callable[[str], None]] = None
+
+
+class CaptchaLoginService:
+    """验证码登录服务"""
+
+    def __init__(self, browser_service, notification_service, config: Dict):
+        self.browser = browser_service
+        self.notification = notification_service
+        self.config = config
+        
+        self._pending_request: Optional[CaptchaRequest] = None
+        self._received_code: Optional[str] = None
+        self._code_event = threading.Event()
+        
+        # n8n配置
+        self.n8n_enabled = config.get('n8n', {}).get('enabled', False)
+        self.n8n_get_url = config.get('n8n', {}).get('get_code_url', '')
+        self.n8n_poll_interval = config.get('n8n', {}).get('poll_interval', 3)
+
+    def detect_captcha_type(self) -> Optional[str]:
+        """检测验证码类型"""
+        page = self.browser.get_page()
+        if not page:
+            return None
+
+        slide_selectors = [
+            'css:.nc_wrapper',
+            'css:.captcha',
+            'css:[class*="slide"]',
+            'text:拖动滑块',
+            'text:滑动验证',
+        ]
+        for selector in slide_selectors:
+            if page.ele(selector, timeout=1):
+                return 'slide'
+
+        sms_selectors = [
+            'css:input[placeholder*="验证码"]',
+            'css:input[name*="code"]',
+            'text:请输入验证码',
+            'text:短信验证码',
+        ]
+        for selector in sms_selectors:
+            if page.ele(selector, timeout=1):
+                return 'sms'
+
+        image_selectors = [
+            'css:img[class*="captcha"]',
+            'css:.captcha-image',
+            'text:图形验证码',
+        ]
+        for selector in image_selectors:
+            if page.ele(selector, timeout=1):
+                return 'image'
+
+        return None
+
+    def request_sms_code(self, phone: str, timeout: float = 300.0) -> bool:
+        """请求短信验证码"""
+        page = self.browser.get_page()
+        if not page:
+            return False
+
+        send_btn_selectors = [
+            'text:获取验证码',
+            'text:发送验证码',
+            'text:获取短信验证码',
+            'css:button[class*="send"]',
+        ]
+        
+        send_btn = None
+        for selector in send_btn_selectors:
+            send_btn = page.ele(selector, timeout=2)
+            if send_btn:
+                break
+
+        if not send_btn:
+            logger.warning("未找到发送验证码按钮")
+            return False
+
+        try:
+            send_btn.click()
+            logger.info("已点击发送验证码按钮")
+            
+            self._pending_request = CaptchaRequest(
+                phone=phone,
+                request_time=time.time(),
+                timeout=timeout
+            )
+            
+            if self.notification and self.notification.is_enabled():
+                self.notification.send_verification_code_request(phone)
+            
+            return True
+        except Exception as e:
+            logger.error(f"发送验证码失败: {e}")
+            return False
+
+    def wait_for_code(self, timeout: float = 300.0) -> Optional[str]:
+        """等待验证码输入（从n8n获取，点击获取验证码后才开始）"""
+        self._code_event.clear()
+        self._received_code = None
+        self._sms_request_time = time.time()  # 记录请求时间
+        
+        logger.info(f"等待验证码输入（从n8n轮询），超时时间: {timeout}秒")
+        
+        if self.n8n_enabled and self.n8n_get_url:
+            logger.info(f"开启n8n轮询模式，URL: {self.n8n_get_url}")
+            code = self._wait_for_n8n_code(timeout)
+            if code:
+                return code
+            logger.warning("n8n轮询未获取到验证码，尝试其他方式...")
+        
+        if self._code_event.wait(timeout=timeout):
+            return self._received_code
+        else:
+            logger.warning("等待验证码超时")
+            return None
+    
+    def _wait_for_n8n_code(self, timeout: float) -> Optional[str]:
+        """从n8n服务器轮询获取验证码"""
+        start_time = time.time()
+        poll_count = 0
+        
+        while time.time() - start_time < timeout:
+            poll_count += 1
+            try:
+                logger.debug(f"n8n轮询第{poll_count}次...")
+                resp = requests.get(self.n8n_get_url, timeout=5)
+                data = resp.json()
+                
+                # 处理新格式: {"exitCode": 0, "stdout": "415439"}
+                if 'stdout' in data and data.get('exitCode') == 0:
+                    code = str(data['stdout']).strip()
+                    if code and code.isdigit():
+                        logger.info(f"从n8n获取到验证码 (stdout格式): {code}")
+                        return code
+                    else:
+                        logger.warning(f"n8n返回的stdout验证码格式无效: {code}")
+                
+                # 处理旧格式: {"status": "ok", "code": "123456"}
+                if data.get("status") == "ok":
+                    code = data.get("code")
+                    if code and str(code).isdigit():
+                        logger.info(f"从n8n获取到验证码: {code}")
+                        return str(code)
+                    else:
+                        logger.warning(f"n8n返回的验证码格式无效: {code}")
+                        
+                elif data.get("status") == "waiting":
+                    logger.debug("n8n暂无验证码，继续等待...")
+                else:
+                    logger.debug(f"n8n返回数据: {data}")
+                    
+            except requests.Timeout:
+                logger.warning("n8n请求超时")
+            except requests.RequestException as e:
+                logger.warning(f"n8n请求失败: {e}")
+            except Exception as e:
+                logger.error(f"n8n轮询异常: {e}")
+            
+            time.sleep(self.n8n_poll_interval)
+        
+        logger.warning(f"n8n轮询超时({timeout}秒)，未获取到验证码")
+        return None
+
+    def submit_code(self, code: str) -> bool:
+        """提交验证码（供外部调用）"""
+        if not code or not code.isdigit():
+            logger.warning(f"无效的验证码格式: {code}")
+            return False
+        
+        self._received_code = code
+        self._code_event.set()
+        logger.info(f"收到验证码: {code}")
+        return True
+
+    def fill_code(self, code: str) -> bool:
+        """填入验证码"""
+        page = self.browser.get_page()
+        if not page:
+            return False
+
+        code_input_selectors = [
+            'css:input[placeholder*="验证码"]',
+            'css:input[name*="code"]',
+            'css:input[type="tel"]',
+        ]
+        
+        code_input = None
+        for selector in code_input_selectors:
+            code_input = page.ele(selector, timeout=2)
+            if code_input:
+                break
+
+        if not code_input:
+            logger.warning("未找到验证码输入框")
+            return False
+
+        try:
+            code_input.clear()
+            code_input.input(code)
+            logger.info(f"已填入验证码: {code}")
+            return True
+        except Exception as e:
+            logger.error(f"填入验证码失败: {e}")
+            return False
+
+    def handle_slide_captcha(self) -> bool:
+        """处理滑块验证（提示用户手动完成）"""
+        logger.info("检测到滑块验证，请手动完成...")
+        
+        if self.notification and self.notification.is_enabled():
+            self.notification.send_alert(
+                "滑块验证",
+                "检测到滑块验证，请在浏览器中手动完成滑动验证",
+                level="warning"
+            )
+
+        for i in range(60):
+            time.sleep(2)
+            if not self.detect_captcha_type():
+                logger.info("滑块验证已完成")
+                return True
+            if i % 15 == 0:
+                logger.info(f"等待滑块验证完成... ({i*2}/120秒)")
+
+        logger.warning("滑块验证超时")
+        return False
+
+    def auto_login_with_captcha(self, username: str, password: str = None) -> bool:
+        """短信验证码自动登录（不使用密码）"""
+        page = self.browser.get_page()
+        if not page:
+            return False
+
+        if self.browser.check_login_status():
+            logger.info("已登录，无需重新登录")
+            self._handle_keep_login_modal()
+            return True
+
+        logger.info(f"开始短信验证码登录流程，手机号: {username}")
+        
+        current_url = page.url
+        if 'goofish.com' not in current_url:
+            logger.info("导航到闲鱼首页")
+            page.get('https://www.goofish.com')
+            time.sleep(random.uniform(3, 5))
+        
+        logger.info("检测登录弹窗...")
+        time.sleep(2)
+        
+        login_modal_detected = False
+        modal_indicators = [
+            'text:短信登录',
+            'text:密码登录',
+            'text:手机扫码安全登录',
+            'css:input[placeholder*="账号"]',
+            'css:input[placeholder*="手机"]',
+        ]
+        
+        for selector in modal_indicators:
+            try:
+                elem = page.ele(selector, timeout=1)
+                if elem and elem.states.is_displayed:
+                    logger.info("✓ 检测到登录弹窗")
+                    login_modal_detected = True
+                    break
+            except:
+                continue
+        
+        if not login_modal_detected:
+            logger.info("未检测到登录弹窗，尝试点击右上角登录按钮...")
+            login_btn_selectors = [
+                'xpath://a[contains(text(), "登录")]',
+                'xpath://span[contains(text(), "登录")]',
+            ]
+            
+            login_btn = None
+            for selector in login_btn_selectors:
+                try:
+                    elements = page.eles(selector, timeout=2)
+                    for elem in elements:
+                        if elem and elem.states.is_displayed:
+                            try:
+                                rect = elem.rect
+                                if rect.location and rect.location[1] < 300:
+                                    login_btn = elem
+                                    logger.info(f"✓ 找到登录按钮")
+                                    break
+                            except:
+                                continue
+                    if login_btn:
+                        break
+                except:
+                    continue
+            
+            if login_btn:
+                login_btn.click()
+                logger.info("✓ 已点击登录按钮")
+                time.sleep(random.uniform(3, 5))
+            else:
+                logger.error("❌ 未找到登录按钮且无自动弹窗")
+                return False
+        
+        logger.info("切换到短信登录tab...")
+        time.sleep(2)
+        
+        sms_login_tab = None
+        sms_tab_selectors = [
+            'text:短信登录',
+            'xpath://div[text()="短信登录"]',
+            'xpath://span[text()="短信登录"]',
+        ]
+        
+        for selector in sms_tab_selectors:
+            try:
+                elem = page.ele(selector, timeout=2)
+                if elem and elem.states.is_displayed:
+                    sms_login_tab = elem
+                    logger.info(f"✓ 找到短信登录tab")
+                    break
+            except:
+                continue
+        
+        if sms_login_tab:
+            try:
+                sms_login_tab.click()
+                logger.info("✓ 已切换到短信登录")
+                time.sleep(random.uniform(3, 5))
+            except Exception as e:
+                logger.warning(f"⚠️ 点击短信登录tab失败: {e}")
+        else:
+            logger.warning("⚠️ 未找到短信登录tab，假设已在短信登录页面")
+        
+        logger.info("查找短信登录面板内的手机号输入框...")
+        time.sleep(3)
+        
+        sms_panel = None
+        panel_selectors = [
+            'css:[class*="sms"]',
+            'css:[class*="phone"]',
+            'css:[class*="code"]',
+        ]
+        
+        for selector in panel_selectors:
+            try:
+                panel = page.ele(selector, timeout=1)
+                if panel and panel.states.is_displayed:
+                    sms_panel = panel
+                    logger.info(f"✓ 找到短信登录面板: {selector}")
+                    break
+            except:
+                continue
+        
+        phone_input = None
+        
+        if sms_panel:
+            phone_input_selectors = [
+                'css:input[type="tel"]',
+                'css:input[type="text"]',
+                'css:input[placeholder*="手机"]',
+                'css:input[maxlength="11"]',
+                'css:input[inputmode="numeric"]',
+            ]
+            
+            for selector in phone_input_selectors:
+                try:
+                    inp = sms_panel.ele(selector, timeout=1)
+                    if inp and inp.states.is_displayed:
+                        placeholder = inp.attr('placeholder') or ''
+                        if '搜索' not in placeholder and '羽绒服' not in placeholder:
+                            phone_input = inp
+                            logger.info(f"✓ 找到手机号输入框（在短信面板内）: {selector}, placeholder='{placeholder}'")
+                            break
+                except:
+                    continue
+        else:
+            logger.warning("⚠️ 未找到短信登录面板，尝试全页查找...")
+            phone_input_selectors = [
+                'css:input[type="tel"]',
+                'css:input[placeholder*="手机"]',
+                'css:input[maxlength="11"]',
+            ]
+            
+            for selector in phone_input_selectors:
+                try:
+                    inp = page.ele(selector, timeout=1)
+                    if inp and inp.states.is_displayed:
+                        placeholder = inp.attr('placeholder') or ''
+                        if '搜索' not in placeholder and '羽绒服' not in placeholder:
+                            phone_input = inp
+                            logger.info(f"✓ 找到手机号输入框: {selector}, placeholder='{placeholder}'")
+                            break
+                except:
+                    continue
+        
+        if not phone_input:
+            logger.error("❌ 未找到手机号输入框")
+            return False
+        
+        phone_input.clear()
+        time.sleep(random.uniform(0.6, 1.2))
+        for char in username:
+            phone_input.input(char)
+            time.sleep(random.uniform(0.1, 0.3))
+        logger.info(f"✓ 手机号已填写: {username[:3]}****")
+        time.sleep(random.uniform(1, 2))
+        
+        logger.info("勾选同意协议...")
+        page = self.browser.get_page()
+        agreement_selectors = [
+            'text:您已阅读并同意',
+            'text:闲鱼社区用户服务协议',
+            'css:input[type="checkbox"]',
+            'css:.checkbox',
+            'css:[class*="agreement"]',
+            'css:[class*="agree"]',
+        ]
+
+        for selector in agreement_selectors:
+            try:
+                checkbox = page.ele(selector, timeout=1)
+                if checkbox:
+                    is_checked = checkbox.attr('checked') or (checkbox.attr('class') and 'checked' in checkbox.attr('class'))
+                    if not is_checked:
+                        checkbox.click()
+                        logger.info("已勾选同意协议")
+                        time.sleep(1)
+                        
+                        # 处理可能弹出的"是否同意"二次确认弹窗
+                        confirm_selectors = [
+                            'text:同意',
+                            'text:确定',
+                            'text:我同意',
+                            'css:button[class*="confirm"]',
+                            'css:button[class*="agree"]',
+                        ]
+                        for confirm_selector in confirm_selectors:
+                            try:
+                                confirm_btn = page.ele(confirm_selector, timeout=0.5)
+                                if confirm_btn and confirm_btn.states.is_displayed:
+                                    confirm_btn.click()
+                                    logger.info("已点击'同意'二次确认")
+                                    time.sleep(1)
+                                    break
+                            except:
+                                continue
+                        break
+                    else:
+                        logger.info("协议已勾选，跳过")
+                        break
+            except:
+                continue
+        
+        logger.info("点击'获取验证码'按钮...")
+        if not self.request_sms_code(username):
+            logger.error("❌ 获取验证码失败")
+            return False
+        
+        logger.info("等待验证码（从n8n获取）...")
+        code = self.wait_for_code(timeout=300)
+        if not code:
+            logger.error("❌ 未获取到验证码")
+            return False
+        
+        logger.info(f"✓ 获取到验证码: {code}")
+        
+        if not self.fill_code(code):
+            logger.error("❌ 填入验证码失败")
+            return False
+        
+        logger.info("点击登录按钮...")
+        submit_selectors = [
+            'xpath://button[contains(text(), "登录")]',
+            'xpath://button[contains(text(), "登 录")]',
+            'css:button[type="submit"]',
+            'text:登录',
+            'text:确定',
+        ]
+        
+        submit_btn = None
+        for selector in submit_selectors:
+            try:
+                btn = page.ele(selector, timeout=2)
+                if btn and btn.states.is_displayed:
+                    btn_text = btn.text.strip() if btn.text else ''
+                    if '登' in btn_text and len(btn_text) <= 4:
+                        submit_btn = btn
+                        logger.info(f"✓ 找到登录按钮: '{btn_text}'")
+                        break
+            except:
+                continue
+        
+        if submit_btn:
+            submit_btn.click()
+            logger.info("✓ 已点击登录按钮")
+        else:
+            logger.error("❌ 未找到登录按钮")
+            return False
+        
+        logger.info("等待登录响应（最多30秒）...")
+        for i in range(30):
+            time.sleep(1)
+            if self.browser.check_login_status():
+                logger.info("✅ 短信验证码登录成功！")
+                time.sleep(2)
+                self._handle_keep_login_modal()
+                self.browser.save_cookies()
+                return True
+            if i % 5 == 0 and i > 0:
+                logger.info(f"等待登录... ({i}/30秒)")
+        
+        logger.error("❌ 登录超时（30秒），请检查页面状态")
+        return False
+
+    def _handle_keep_login_modal(self):
+        """处理'保持登录状态'弹窗"""
+        page = self.browser.get_page()
+        if not page: return
+
+        try:
+            # 查找"保持登录状态"或类似关键词
+            modal_text = page.ele('text:保持登录状态', timeout=1)
+            if modal_text:
+                logger.info("检测到'保持登录状态'弹窗")
+                
+                # 尝试点击"保持"或"是"
+                confirm_btn = page.ele('text:保持', timeout=1) or page.ele('text:是', timeout=1) or page.ele('css:button[class*="confirm"]', timeout=1)
+                
+                if confirm_btn:
+                    confirm_btn.click()
+                    logger.info("已点击'保持'登录状态")
+                    time.sleep(1)
+                else:
+                    logger.warning("未找到确认按钮，尝试关闭弹窗")
+                    close_btn = page.ele('css:[class*="close"]', timeout=1)
+                    if close_btn:
+                        close_btn.click()
+        except Exception as e:
+            logger.debug(f"检查弹窗时忽略错误: {e}")
+
+    @staticmethod
+    def extract_code_from_message(message: str) -> Optional[str]:
+        """从消息中提取验证码"""
+        patterns = [
+            r'验证码\s*[:：]?\s*(\d{4,8})',
+            r'code\s*[:：]?\s*(\d{4,8})',
+            r'(\d{6})',
+        ]
+        
+        for pattern in patterns:
+            match = re.search(pattern, message, re.IGNORECASE)
+            if match:
+                return match.group(1)
+        return None
