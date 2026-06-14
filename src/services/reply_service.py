@@ -714,9 +714,13 @@ current_message: {message}"""
         既避免 config 缺字段时的空列表，也避免缓存过期。
         """
         cfg = getattr(self, 'config', None) or {}
-        keywords = (cfg.get('reply', {}).get('transfer_keywords')
-                    or getattr(self, 'transfer_keywords', None)
-                    or ['投诉', '退款', '人工', '客服'])
+        reply_cfg = cfg.get('reply', {})
+        if 'transfer_keywords' in reply_cfg:
+            # 显式配置过(包括用户故意清空 [])，原样尊重
+            keywords = reply_cfg['transfer_keywords'] or []
+        else:
+            # 未配置该字段 → 用 init 缓存，再退默认
+            keywords = getattr(self, 'transfer_keywords', None) or ['投诉', '退款', '人工', '客服']
         for keyword in keywords:
             if keyword in message:
                 logger.info(f"检测到转人工关键词: {keyword}")
