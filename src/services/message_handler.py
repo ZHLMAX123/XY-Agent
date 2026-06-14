@@ -139,15 +139,18 @@ class MessageReplyHandler:
                 logger.info("当前没有未回复的买家消息，跳过")
                 return
 
-            # 4. 转人工检查(必须在自动回复之前)：命中关键词 → 告警人工、停止自动回复
-            transfer_keywords = self.config.get('reply', {}).get('transfer_keywords', [])
-            hit = next((kw for msg in unread_msgs for kw in transfer_keywords if kw in msg), None)
-            if hit:
-                logger.info(f"⚠️ 命中转人工关键词「{hit}」，转人工、停止自动回复: {contact_name}")
+            # 4. 转人工检查(必须在自动回复之前)：命中 → 告警人工、停止自动回复
+            #    委托 reply_service.should_transfer_to_human(默认含 投诉/退款/人工/客服)，
+            #    避免 config 缺 transfer_keywords 字段时回退空列表、令转人工静默失效
+            needs_human = any(
+                self.reply_service.should_transfer_to_human(msg) for msg in unread_msgs
+            )
+            if needs_human:
+                logger.info(f"⚠️ 命中转人工，停止自动回复: {contact_name}")
                 try:
                     self.feishu.send_text(
-                        f"🔔 转人工提醒：买家「{contact_name}」消息命中关键词「{hit}」，"
-                        f"需人工处理。最新消息：{unread_msgs[-1][:50]}"
+                        f"🔔 转人工提醒：买家「{contact_name}」消息需人工处理。"
+                        f"最新消息：{unread_msgs[-1][:50]}"
                     )
                 except Exception as e:
                     logger.warning(f"转人工告警发送失败: {e}")

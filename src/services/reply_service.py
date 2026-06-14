@@ -708,16 +708,20 @@ current_message: {message}"""
             return None
 
     def should_transfer_to_human(self, message: str) -> bool:
-        """
-        判断是否需要转人工
+        """判断是否需要转人工。
 
-        Args:
-            message: 买家消息
-
-        Returns:
-            是否需要转人工
+        优先实时读 config（GUI 改了关键词立即生效），其次用 init 缓存，最后用默认列表——
+        既避免 config 缺字段时的空列表，也避免缓存过期。
         """
-        for keyword in self.transfer_keywords:
+        cfg = getattr(self, 'config', None) or {}
+        reply_cfg = cfg.get('reply', {})
+        if 'transfer_keywords' in reply_cfg:
+            # 显式配置过(包括用户故意清空 [])，原样尊重
+            keywords = reply_cfg['transfer_keywords'] or []
+        else:
+            # 未配置该字段 → 用 init 缓存，再退默认
+            keywords = getattr(self, 'transfer_keywords', None) or ['投诉', '退款', '人工', '客服']
+        for keyword in keywords:
             if keyword in message:
                 logger.info(f"检测到转人工关键词: {keyword}")
                 return True
